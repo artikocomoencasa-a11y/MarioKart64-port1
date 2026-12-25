@@ -1,0 +1,118 @@
+name: Build MK64 APK
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Crear app
+        run: |
+          mkdir -p app/assets src/com/port/mk64
+          cat > app/AndroidManifest.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.port.mk64">
+          <uses-permission android:name="android.permission.INTERNET"/>
+          <application android:label="MK64 Online" android:usesCleartextTraffic="true">
+          <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden">
+          <intent-filter>
+          <action android:name="android.intent.action.MAIN"/>
+          <category android:name="android.intent.category.LAUNCHER"/>
+          </intent-filter>
+          </activity>
+          </application>
+          </manifest>
+          XML
+          cat > src/com/port/mk64/MainActivity.java <<'JAVA'
+          package com.port.mk64;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.*;
+          public class MainActivity extends Activity {
+            WebView web; ValueCallback<Uri[]> cb;
+            protected void onCreate(Bundle b){
+              super.onCreate(b);
+              getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              web=new WebView(this);
+              WebSettings s=web.getSettings();
+              s.setJavaScriptEnabled(true);
+              s.setDomStorageEnabled(true);
+              s.setAllowFileAccess(true);
+              s.setMediaPlaybackRequiresUserGesture(false);
+              web.setWebChromeClient(new WebChromeClient(){
+                public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> c,FileChooserParams p){
+                  cb=c;
+                  Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                  i.addCategory(Intent.CATEGORY_OPENABLE);
+                  i.setType("*/*");
+                  startActivityForResult(i,1);
+                  return true;
+                }
+              });
+              setContentView(web);
+              web.loadUrl("file:///android_asset/index.html");
+            }
+            protected void onActivityResult(int r,int c,Intent d){
+              if(cb!=null){
+                Uri[] u=null;
+                if(c==RESULT_OK&&d!=null&&d.getData()!=null)
+                  u=new Uri[]{d.getData()};
+                cb.onReceiveValue(u); cb=null;
+              }
+            }
+          }
+          JAVA
+          cat > app/assets/index.html <<'HTML'
+          <!DOCTYPE html><html><head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+          <style>
+          body{margin:0;background:#111;color:#fff;font-family:sans-serif;text-align:center}
+          #menu{padding:40px 20px}
+          button{font-size:22px;padding:16px 28px;border-radius:12px;border:0;background:#e60012;color:#fff}
+          #game{width:100vw;height:100vh}
+          </style></head><body>
+          <div id="menu">
+          <h1>Mario Kart 64 Online</h1>
+          <p>Elige el archivo del juego (.z64, .n64 o .v64)</p>
+          <input type="file" id="rom" style="display:none">
+          <button onclick="document.getElementById('rom').click()">Elegir juego</button>
+          </div>
+          <div id="game"></div>
+          <script>
+          document.getElementById('rom').onchange=function(e){
+            var f=e.target.files[0]; if(!f)return;
+            document.getElementById('menu').style.display='none';
+            window.EJS_player='#game';
+            window.EJS_core='n64';
+            window.EJS_gameUrl=URL.createObjectURL(f);
+            window.EJS_pathtodata='https://cdn.emulatorjs.org/stable/data/';
+            window.EJS_netplayServer='https://netplay.emulatorjs.org/';
+            window.EJS_gameID=64;
+            window.EJS_startOnLoaded=true;
+            var s=document.createElement('script');
+            s.src='https://cdn.emulatorjs.org/stable/data/loader.js';
+            document.body.appendChild(s);
+          };
+          </script></body></html>
+          HTML
+          ls -R app src
+      - name: Compilar APK
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          AJ=$(ls $ANDROID_HOME/platforms/*/android.jar | sort -V | tail -1)
+          echo $BT $AJ
+          mkdir -p classes dex
+          javac -source 8 -target 8 -cp $AJ -d classes src/com/port/mk64/MainActivity.java
+          $BT/d8 --lib $AJ --output dex classes/com/port/mk64/*.class
+          $BT/aapt2 link -o unsigned.apk -I $AJ --manifest app/AndroidManifest.xml -A app/assets --min-sdk-version 24 --target-sdk-version 34
+          cd dex && zip -q ../unsigned.apk classes.dex && cd ..
+          $BT/zipalign -f 4 unsigned.apk aligned.apk
+          keytool -genkeypair -keystore cert.jks -alias mk64 -keyalg RSA -keysize 2048 -validity 10000 -storepass mk64port -keypass mk64port -dname "CN=MK64"
+          $BT/apksigner sign --ks cert.jks --ks-pass pass:mk64port --key-pass pass:mk64port --out MK64.apk aligned.apk
+          ls -lh MK64.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MK64-APK
+          path: MK64.apk
